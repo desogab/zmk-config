@@ -24,6 +24,7 @@ There is no local toolchain or build script. Firmware is built only by GitHub Ac
 
 - `build.yaml` is the build matrix. Add `snippet`, `cmake-args` or `artifact-name` per entry to make variants.
 - The `corne_left_studio` build enables ZMK Studio over USB (`studio-rpc-usb-uart`) with `CONFIG_ZMK_STUDIO_LOCKING=n`, so no `&studio_unlock` key is needed. Edit at https://zmk.studio (Chrome/Edge) or with the native app. Once Studio has saved changes, the keyboard ignores `config/corne.keymap` until you choose 'Restore Stock Settings' in Studio. Studio edits are not written back to this repo, so port lasting changes into the `.keymap` by hand.
+- Both halves currently run v0.3 builds. The **left half runs `corne_left_studio`**, so the user edits the keymap in the native ZMK Studio app over USB. Studio-saved changes override `corne.keymap` on the device. When editing the repo keymap, ask whether Studio has unsaved or unported changes. To make a repo keymap change take effect, flash it and choose 'Restore Stock Settings' in Studio.
 - `zephyr/module.yml` sets `board_root: .`, so custom shields or boards can go in `boards/shields/`. It is empty now, and the stock `corne` shield from ZMK is used.
 
 ## Testing on the keyboard (macOS host)
