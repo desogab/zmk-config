@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <zephyr/devicetree.h>
 #include <zephyr/kernel.h>
 #include <lvgl.h>
 #include <zmk/battery.h>
@@ -27,11 +28,13 @@ enum {
     HEIGHT = 128,
     PALETTE_BYTES = 8,
     ICON_SIZE = 16,
+    BACKGROUND = DT_PROP_OR(DT_CHOSEN(zephyr_display), inversion_on, 0) ? 255 : 0,
+    FOREGROUND = 255 - BACKGROUND,
 };
 
-/* LVGL indexed images start with two BGRA palette entries. */
+/* BGRA palette. Account for the SSD1306's hardware inversion to keep unlit pixels dark. */
 static uint8_t pixels[PALETTE_BYTES + WIDTH * HEIGHT / 8] = {
-    0, 0, 0, 255, 255, 255, 255, 255,
+    BACKGROUND, BACKGROUND, BACKGROUND, 255, FOREGROUND, FOREGROUND, FOREGROUND, 255,
 };
 static const lv_img_dsc_t bitmap = {
     .header = {.cf = LV_IMG_CF_INDEXED_1BIT, .w = HEIGHT, .h = WIDTH},
