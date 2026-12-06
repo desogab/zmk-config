@@ -10,7 +10,7 @@
 
 / {
     behaviors {
-        oled_sync: oled_sync {
+        oled_sync: os_sync {
             compatible = "zmk,behavior-corne-oled-sync";
             #binding-cells = <1>;
         };

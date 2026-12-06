@@ -22,6 +22,7 @@
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
+#include <zmk/split/bluetooth/service.h>
 #include <zmk/split/central.h>
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
 #include <zmk/events/hid_indicators_changed.h>
@@ -121,6 +122,9 @@ static void draw_host_icon(uint8_t host, bool connected) {
 }
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+BUILD_ASSERT(sizeof(DEVICE_DT_NAME(DT_NODELABEL(oled_sync))) <= ZMK_SPLIT_RUN_BEHAVIOR_DEV_LEN,
+             "OLED sync behavior name must fit in the split BLE packet");
+
 static uint8_t host_for_endpoint(struct zmk_endpoint_instance endpoint) {
     if (endpoint.transport == ZMK_TRANSPORT_USB) {
         return HOST_USB;
