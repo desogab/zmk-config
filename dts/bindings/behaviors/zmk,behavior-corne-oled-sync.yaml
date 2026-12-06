@@ -1,0 +1,3 @@
+description: Receive the selected host icon over the Corne split link
+compatible: "zmk,behavior-corne-oled-sync"
+include: one_param.yaml

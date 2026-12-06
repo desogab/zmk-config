@@ -10,6 +10,11 @@
 
 / {
     behaviors {
+        oled_sync: oled_sync {
+            compatible = "zmk,behavior-corne-oled-sync";
+            #binding-cells = <1>;
+        };
+
         shift_caps: shift_caps {
             compatible = "zmk,behavior-hold-tap";
             #binding-cells = <2>;

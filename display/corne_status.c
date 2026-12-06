@@ -10,7 +10,10 @@
 #include <zmk/event_manager.h>
 #include <zmk/events/battery_state_changed.h>
 
+#include <zephyr/device.h>
+
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <zephyr/bluetooth/conn.h>
 #include <dt-bindings/zmk/modifiers.h>
 #include <zmk/ble.h>
 #include <zmk/endpoints.h>
@@ -19,11 +22,14 @@
 #include <zmk/events/keycode_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
+#include <zmk/split/central.h>
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
 #include <zmk/events/hid_indicators_changed.h>
 #include <zmk/hid_indicators.h>
 #endif
 #else
+#include <drivers/behavior.h>
+#include <zephyr/sys/atomic.h>
 #include <zmk/events/split_peripheral_status_changed.h>
 #include <zmk/split/bluetooth/peripheral.h>
 #endif
@@ -63,7 +69,6 @@ static void rect(int x, int y, int width, int height) {
     }
 }
 
-#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
 /* Profile order matches BT_SEL in config/corne.keymap (Mac, Windows, Linux). */
 static const uint16_t mac[ICON_SIZE] = {
     0x0000, 0x0060, 0x00e0, 0x01c0, 0x0080, 0x3e78, 0x7ffc, 0x7ff8,
@@ -87,37 +92,106 @@ static const uint16_t usb[ICON_SIZE] = {
     0x078c, 0x0198, 0x01f0, 0x0180, 0x0180, 0x03c0, 0x03c0, 0x0000,
 };
 
-static void draw_host_icon(const uint16_t *icon, bool connected) {
-    for (int y = 0; y < ICON_SIZE; y++) {
+enum {
+    HOST_GENERIC = 3,
+    HOST_USB = 4,
+};
+
+static const uint16_t *const host_icons[] = {mac, windows, tux, generic, usb};
+
+static void draw_host_icon(uint8_t host, bool connected) {
+    const uint16_t *icon = host_icons[host];
+    int top = 0;
+    while (top < ICON_SIZE && !icon[top]) {
+        top++;
+    }
+    for (int y = top; y < ICON_SIZE; y++) {
         uint16_t row = icon[y];
         if (!connected) {
-            uint16_t above = y > 0 ? icon[y - 1] : 0;
+            uint16_t above = y > top ? icon[y - 1] : 0;
             uint16_t below = y < ICON_SIZE - 1 ? icon[y + 1] : 0;
             row &= ~((row << 1) & (row >> 1) & above & below);
         }
         for (int x = 0; x < ICON_SIZE; x++) {
             if (row & (0x8000 >> x)) {
-                pixel(x, 9 + y);
+                pixel(x, y - top);
             }
         }
     }
 }
-#else
-static void draw_split_icon(bool connected) {
-    rect(8, 13, 7, 2);
-    rect(8, 20, 7, 2);
-    rect(8, 15, 2, 5);
-    rect(17, 13, 7, 2);
-    rect(17, 20, 7, 2);
-    rect(22, 15, 2, 5);
-    if (connected) {
-        rect(12, 17, 8, 2);
-    } else {
-        rect(13, 15, 2, 5);
-        rect(17, 15, 2, 5);
+
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+static uint8_t host_for_endpoint(struct zmk_endpoint_instance endpoint) {
+    if (endpoint.transport == ZMK_TRANSPORT_USB) {
+        return HOST_USB;
+    }
+    return MIN(endpoint.ble.profile_index, HOST_GENERIC);
+}
+
+static void send_host(struct k_work *work) {
+    struct zmk_behavior_binding binding = {
+        .behavior_dev = DEVICE_DT_NAME(DT_NODELABEL(oled_sync)),
+        .param1 = host_for_endpoint(zmk_endpoints_selected()),
+    };
+    /* The Corne has one peripheral, at split source index zero. */
+    zmk_split_central_invoke_behavior(0, &binding, (struct zmk_behavior_binding_event){0}, true);
+}
+
+static K_WORK_DELAYABLE_DEFINE(host_publish, send_host);
+static K_WORK_DELAYABLE_DEFINE(host_after_connect, send_host);
+
+static int publish_host(const zmk_event_t *event) {
+    k_work_reschedule(&host_publish, K_NO_WAIT);
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(corne_host, publish_host);
+ZMK_SUBSCRIPTION(corne_host, zmk_endpoint_changed);
+
+static void host_split_connected(struct bt_conn *conn, uint8_t err) {
+    struct bt_conn_info info;
+    if (!err && bt_conn_get_info(conn, &info) == 0 && info.role == BT_CONN_ROLE_CENTRAL) {
+        /* Connection precedes discovery of ZMK's behavior characteristic. */
+        k_work_reschedule(&host_after_connect, K_SECONDS(2));
     }
 }
 
+static void host_split_secured(struct bt_conn *conn, bt_security_t level,
+                               enum bt_security_err err) {
+    if (!err && level >= BT_SECURITY_L2) {
+        host_split_connected(conn, 0);
+    }
+}
+
+BT_CONN_CB_DEFINE(corne_host_callbacks) = {
+    .connected = host_split_connected,
+    .security_changed = host_split_secured,
+};
+#else
+static atomic_t received_host = ATOMIC_INIT(HOST_GENERIC);
+
+struct corne_host_changed {
+    uint8_t host;
+};
+
+ZMK_EVENT_DECLARE(corne_host_changed);
+ZMK_EVENT_IMPL(corne_host_changed);
+
+static int receive_host(struct zmk_behavior_binding *binding, struct zmk_behavior_binding_event event) {
+    if (binding->param1 >= ARRAY_SIZE(host_icons)) {
+        return -EINVAL;
+    }
+    atomic_set(&received_host, binding->param1);
+    raise_corne_host_changed((struct corne_host_changed){.host = binding->param1});
+    return ZMK_BEHAVIOR_OPAQUE;
+}
+
+static const struct behavior_driver_api oled_sync_driver_api = {
+    .binding_pressed = receive_host,
+};
+
+BEHAVIOR_DT_DEFINE(DT_NODELABEL(oled_sync), NULL, NULL, NULL, NULL, POST_KERNEL,
+                   CONFIG_KERNEL_INIT_PRIORITY_DEFAULT, &oled_sync_driver_api);
 #endif
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
@@ -208,16 +282,16 @@ static void draw_modifiers(zmk_mod_flags_t mods, bool usb_selected, uint8_t prof
         }
     }
     if (mods & (MOD_LCTL | MOD_RCTL)) {
-        draw_text("CTRL", 0, 28);
+        draw_text("CTRL", 0, 18);
     }
     if (mods & (MOD_LSFT | MOD_RSFT)) {
-        draw_text("SHFT", 17, 28);
+        draw_text("SHFT", 17, 18);
     }
     if (mods & (MOD_LALT | MOD_RALT)) {
-        draw_text(alt, 0, 34);
+        draw_text(alt, 0, 24);
     }
     if (mods & (MOD_LGUI | MOD_RGUI)) {
-        draw_text(gui, 17, 34);
+        draw_text(gui, 17, 24);
     }
 }
 
@@ -225,6 +299,7 @@ static void draw_modifiers(zmk_mod_flags_t mods, bool usb_selected, uint8_t prof
 
 struct status {
     uint8_t battery;
+    uint8_t host;
     bool connected;
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     bool usb_selected;
@@ -243,6 +318,7 @@ static struct status read_status(const zmk_event_t *event) {
     };
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     struct zmk_endpoint_instance endpoint = zmk_endpoints_selected();
+    current.host = host_for_endpoint(endpoint);
     current.usb_selected = endpoint.transport == ZMK_TRANSPORT_USB;
     if (!current.usb_selected) {
         current.profile = endpoint.ble.profile_index;
@@ -255,7 +331,8 @@ static struct status read_status(const zmk_event_t *event) {
     current.caps_lock = (zmk_hid_indicators_get_profile(endpoint) & BIT(1)) != 0;
 #endif
 #else
-    current.connected = zmk_split_bt_peripheral_is_connected();
+    current.host = atomic_get(&received_host);
+    current.connected = zmk_split_bt_peripheral_is_connected() && current.host != HOST_GENERIC;
 #endif
     return current;
 }
@@ -264,21 +341,18 @@ static void redraw(struct status current) {
     memset(pixels + PALETTE_BYTES, 0, sizeof(pixels) - PALETTE_BYTES);
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-    static const uint16_t *const profiles[] = {mac, windows, tux};
-    const uint16_t *icon = current.profile < ARRAY_SIZE(profiles) ? profiles[current.profile]
-                                                                 : generic;
-    draw_host_icon(current.usb_selected ? usb : icon, current.usb_selected || current.connected);
+    draw_host_icon(current.host, current.usb_selected || current.connected);
 
     static const char *const layers[] = {"BASE", "LOW", "UP", "FN"};
     if (current.layer < ARRAY_SIZE(layers)) {
-        draw_text(layers[current.layer], 17, 14);
+        draw_text(layers[current.layer], 17, 4);
     }
     if (current.caps_lock) {
-        draw_text("CAPS", 17, 22);
+        draw_text("CAPS", 17, 12);
     }
     draw_modifiers(current.mods, current.usb_selected, current.profile);
 #else
-    draw_split_icon(current.connected);
+    draw_host_icon(current.host, current.connected);
 #endif
 
     unsigned int level = MIN(current.battery, 100);
@@ -313,6 +387,7 @@ ZMK_SUBSCRIPTION(corne_display, zmk_hid_indicators_changed);
 #endif
 #else
 ZMK_SUBSCRIPTION(corne_display, zmk_split_peripheral_status_changed);
+ZMK_SUBSCRIPTION(corne_display, corne_host_changed);
 #endif
 
 lv_obj_t *zmk_display_status_screen(void) {
