@@ -20,11 +20,10 @@ A ZMK firmware user config for a wireless split Corne keyboard: `nice_nano_v2` c
 
 ## Building
 
-There is no local toolchain or build script. Firmware is built only by GitHub Actions (`.github/workflows/build.yml`), which calls ZMK's reusable `build-user-config.yml@v0.3` on every push, PR or manual dispatch. It builds one artifact per entry in `build.yaml`: left, right, left with ZMK Studio, and `settings_reset`. To test a change, push it and download the `.uf2` files from the workflow run's artifacts. Flash each half separately.
+There is no local toolchain or build script. Firmware is built only by GitHub Actions (`.github/workflows/build.yml`), which calls ZMK's reusable `build-user-config.yml@v0.3` on every push, PR or manual dispatch. It builds one artifact per entry in `build.yaml`: left, right, and `settings_reset`. To test a change, push it and download the `.uf2` files from the workflow run's artifacts. Flash each half separately.
 
 - `build.yaml` is the build matrix. Add `snippet`, `cmake-args` or `artifact-name` per entry to make variants.
-- The `corne_left_studio` build enables ZMK Studio over USB (`studio-rpc-usb-uart`) with `CONFIG_ZMK_STUDIO_LOCKING=n`, so no `&studio_unlock` key is needed. Edit at https://zmk.studio (Chrome/Edge) or with the native app. Once Studio has saved changes, the keyboard ignores `config/corne.keymap` until you choose 'Restore Stock Settings' in Studio. Studio edits are not written back to this repo, so port lasting changes into the `.keymap` by hand.
-- Both halves currently run v0.3 builds. The **left half runs `corne_left_studio`**, so the user edits the keymap in the native ZMK Studio app over USB. Studio-saved changes override `corne.keymap` on the device. When editing the repo keymap, ask whether Studio has unsaved or unported changes. To make a repo keymap change take effect, flash it and choose 'Restore Stock Settings' in Studio.
+- **The repo is the single source of truth for the keymap.** The user decided not to use ZMK Studio: all changes go through `config/corne.keymap` and `config/corne.conf`, then CI, then flashing. Do not suggest Studio for edits. To bring it back, add an entry with `snippet: studio-rpc-usb-uart` and `cmake-args: -DCONFIG_ZMK_STUDIO=y` (see the v0.3 Studio docs). If a Studio build is ever flashed again, its saved changes override the keymap until 'Restore Stock Settings'.
 - `zephyr/module.yml` sets `board_root: .`, so custom shields or boards can go in `boards/shields/`. It is empty now, and the stock `corne` shield from ZMK is used.
 
 ## Testing on the keyboard (macOS host)
