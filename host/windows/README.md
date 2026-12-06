@@ -7,7 +7,7 @@ This folder is the Windows side of the one-key host switch. Read the "Host switc
 - Keyboard: the Corne runs ZMK v0.3. Raise + **X** = `&host_win`, which selects **BT profile 1** and 300 ms later sends **F18** to the Windows PC.
 - Monitor for now: **Dell P2719H**. The Mac is on **DisplayPort (15)** and Windows on **HDMI (17)**. Later it becomes a Dell S2421HGF with DP, HDMI1 and HDMI2, and Linux goes on HDMI2 (18).
 - Already done and tested on the Mac: raise + Z selects the Mac profile and sends F18. The Mac LaunchAgent then sets the input to 15 with `m1ddc`. The monitor accepts DDC commands from a host that is **not** currently displayed, so the newly selected host pulls the display to itself.
-- Not yet tested: this Windows script has **never been run**. It was written on the Mac. Expect to debug the PowerShell `Add-Type` (C# 5 under Windows PowerShell 5.1) and DDC/CI over HDMI.
+- Status: installed and tested end to end on 2026-12-05 over SSH from the Mac. Raise + X pulls the P2719H to HDMI (17), and raise + Z pulls it back to the Mac. The first DDC attempt after a switch often fails while the link retrains, and the retry handles it.
 
 ## Steps on Windows
 
