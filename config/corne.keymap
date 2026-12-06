@@ -69,6 +69,33 @@
 
             label = "TMUX_5";
         };
+        // Select a host's BT profile, then send F18 to that host. Each host runs
+        // a hotkey listener (host/<os>/) that pulls the monitor to its own input
+        // over DDC/CI. ZMK keeps all bonded hosts connected, so the new host gets
+        // F18 right away.
+        host_mac: host_mac {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <300>;
+            tap-ms = <30>;
+            bindings = <&bt BT_SEL 0 &kp F18>;
+        };
+
+        host_win: host_win {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <300>;
+            tap-ms = <30>;
+            bindings = <&bt BT_SEL 1 &kp F18>;
+        };
+
+        host_linux: host_linux {
+            compatible = "zmk,behavior-macro";
+            #binding-cells = <0>;
+            wait-ms = <300>;
+            tap-ms = <30>;
+            bindings = <&bt BT_SEL 2 &kp F18>;
+        };
     };
 
     keymap {
@@ -96,7 +123,7 @@
             bindings = <
 &kp GRAVE       &kp EXCL      &kp AT        &kp HASH      &kp DLLR                &kp PRCNT            &kp CARET  &kp AMPS              &kp ASTRK              &kp MINUS  &kp EQUAL  &kp BSPC
 &kp LEFT_SHIFT  &trans        &trans        &trans        &kp LG(LC(LEFT_ARROW))  &kp LG(LC(RIGHT))    &trans     &kp LBKT              &kp RBKT               &trans     &kp BSLH   &kp HOME
-&trans          &bt BT_SEL 0  &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_CLR              &bt BT_CLR_ALL       &trans     &kp LEFT_PARENTHESIS  &kp RIGHT_PARENTHESIS  &trans     &trans     &kp END
+&trans          &host_mac     &host_win     &host_linux   &bt BT_CLR              &bt BT_CLR_ALL       &trans     &kp LEFT_PARENTHESIS  &kp RIGHT_PARENTHESIS  &trans     &trans     &kp END
                                             &kp LGUI      &trans                  &kp SPACE            &kp RET    &trans                &kp RALT
             >;
         };

@@ -47,7 +47,7 @@ Debugging:
 - `config/corne.keymap`: devicetree keymap. It holds the `macros` node and the `keymap` node with four layers, and each layer's index matters:
   - 0 `default_layer`: QWERTY with mod-taps on the outer left column (`&mt LCTRL TAB`, `&mt LSHFT CAPSLOCK`).
   - 1 `lower_layer` (hold `&mo 1`): numbers, arrows, tmux macros, and `&tog 3` to latch the function layer.
-  - 2 `raise_layer` (hold `&mo 2`): symbols, Bluetooth profile select/clear (`&bt ...`), and macOS-style desktop switching (`LG(LC(LEFT/RIGHT))`).
+  - 2 `raise_layer` (hold `&mo 2`): symbols, the host-switch macros `&host_mac` / `&host_win` / `&host_linux` (on Z/X/C), BT clear, and desktop switching (`LG(LC(LEFT/RIGHT))`, which is the Windows shortcut).
   - 3 `function_layer`: F-keys. It is entered only through the `&tog 3` toggle and left with `&to 0`.
 - `config/corne.conf`: Kconfig. Sleep after 1 hour idle, +8 dBm BT TX power, OLED display on.
 
@@ -57,3 +57,13 @@ Debugging:
 - The tmux macros (`tmux_1`…`tmux_5`) send `Ctrl+A` then a digit, using the `&macro_press` / `&macro_release` pattern. Copy that structure for new macros. Earlier commits fixed bugs in the release half.
 - The macros still carry `label` properties, which the keymap-editor web app adds. Newer ZMK no longer needs them.
 - Commit subjects in history are short and informal (e.g. `add lAlt right kb`, `macro fix`).
+
+## Host switching and the monitor (host/)
+
+There is one monitor (Dell, DDC/CI on) for three hosts: Mac on DisplayPort (VCP 0x60 = 15), Windows on HDMI 1 (17), Linux on HDMI 2 (18). BT profiles are 0 = Mac, 1 = Windows, 2 = Linux.
+
+- The keyboard cannot speak DDC/CI, because it has no wire to the monitor. Each host switches the monitor itself.
+- ZMK keeps **all bonded hosts connected** and `BT_SEL` only changes which one gets reports. Hosts never see a connect event on a profile switch, which was verified on macOS, so host-side "on connect" detection does not work.
+- The approach: the `host_*` macros do `&bt BT_SEL n`, wait 300 ms, then `&kp F18`. Each host listens for F18 and sets the monitor to **its own** input. The Dell accepts DDC commands from a host that is not currently displayed, which was verified with `m1ddc` on the P2719H.
+- macOS: `host/macos/corne-display-follow.swift`, installed by `host/macos/install.sh [input]`. It builds the program with `swiftc` into `~/.local/bin`, and the LaunchAgent `local.corne-display-follow` logs to `~/Library/Logs/corne-display-follow.log`. It uses a Carbon global hotkey, which needs no Input Monitoring permission, and calls `m1ddc` (`brew install m1ddc`). Dell reports the input as `0xNNVV`; the low byte is the active input.
+- Windows and Linux listeners are not written yet. Linux will use `ddcutil setvcp 60 <n>`, and Windows will use ControlMyMonitor.
