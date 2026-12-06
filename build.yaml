@@ -20,6 +20,7 @@
 include:
   - board: nice_nano_v2
     shield: corne_left
+    cmake-args: -DCONFIG_ZMK_HID_INDICATORS=y
   - board: nice_nano_v2
     shield: corne_right
   # Flash on both halves only to clear bonds/pairing, then flash normal firmware.

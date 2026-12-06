@@ -1,5 +1,4 @@
 #include <stdint.h>
-#include <stdio.h>
 #include <string.h>
 
 #include <zephyr/devicetree.h>
@@ -18,6 +17,10 @@
 #include <zmk/events/endpoint_changed.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
+#if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
+#include <zmk/events/hid_indicators_changed.h>
+#include <zmk/hid_indicators.h>
+#endif
 #else
 #include <zmk/events/split_peripheral_status_changed.h>
 #include <zmk/split/bluetooth/peripheral.h>
@@ -68,9 +71,10 @@ static const uint16_t windows[ICON_SIZE] = {
     0x0000, 0x003e, 0x0f7e, 0x7f7e, 0x7f7e, 0x7f7e, 0x7f7e, 0x0000,
     0x7f7e, 0x7f7e, 0x7f7e, 0x7f7e, 0x7f7e, 0x0f7e, 0x003e, 0x0000,
 };
-static const uint16_t linux_icon[ICON_SIZE] = {
-    0x0000, 0x03c0, 0x07e0, 0x0660, 0x07e0, 0x03c0, 0x07e0, 0x0e70,
-    0x1c38, 0x383c, 0x381c, 0x381c, 0x1c38, 0x3ffc, 0x7e7e, 0x0000,
+/* Tux: eyes, beak, white belly and splayed feet. */
+static const uint16_t tux[ICON_SIZE] = {
+    0x0000, 0x03c0, 0x07e0, 0x0560, 0x06e0, 0x0460, 0x07d0, 0x0e38,
+    0x0c18, 0x1c1c, 0x180c, 0x180c, 0x3c1c, 0x7c1e, 0xfe3f, 0x7c1e,
 };
 static const uint16_t generic[ICON_SIZE] = {
     0x0000, 0x3ffc, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe, 0x7ffe,
@@ -91,7 +95,7 @@ static void draw_host_icon(const uint16_t *icon, bool connected) {
         }
         for (int x = 0; x < ICON_SIZE; x++) {
             if (row & (0x8000 >> x)) {
-                pixel(8 + x, 9 + y);
+                pixel(x, 9 + y);
             }
         }
     }
@@ -112,47 +116,31 @@ static void draw_split_icon(bool connected) {
     }
 }
 
-static void draw_corne(void) {
-    /* Tiny split keyboard silhouette. */
-    for (int row = 0; row < 3; row++) {
-        for (int column = 0; column < 4; column++) {
-            int y = 55 + row * 4 + (column > 0 ? 0 : 2);
-            rect(5 + column * 3, y, 2, 3);
-            rect(25 - column * 3, y, 2, 3);
-        }
-    }
-    rect(12, 68, 4, 3);
-    rect(17, 68, 4, 3);
-}
 #endif
 
-/* Compact 3×5 glyphs for the battery percentage and layer names. */
+#if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+/* Compact 3×5 glyphs for the layer and Caps Lock labels. */
 static uint16_t glyph(char ch) {
-    static const uint16_t digits[] = {
-        075557, 026227, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717,
-    };
-    if (ch >= '0' && ch <= '9') {
-        return digits[ch - '0'];
-    }
     switch (ch) {
-    case '%': return 051245;
     case 'A': return 025755;
     case 'B': return 065656;
+    case 'C': return 034443;
     case 'E': return 074647;
     case 'F': return 074644;
     case 'I': return 072227;
     case 'L': return 044447;
     case 'N': return 057755;
     case 'O': return 025552;
+    case 'P': return 065644;
     case 'R': return 065655;
     case 'S': return 074717;
+    case 'U': return 055557;
     case 'W': return 055775;
     default: return 0;
     }
 }
 
-static void draw_text(const char *text, int y) {
-    int x = (WIDTH + 1 - 4 * (int)strlen(text)) / 2;
+static void draw_text(const char *text, int x, int y) {
     for (; *text; text++, x += 4) {
         uint16_t bits = glyph(*text);
         for (int row = 0; row < 5; row++) {
@@ -165,11 +153,14 @@ static void draw_text(const char *text, int y) {
     }
 }
 
+#endif
+
 struct status {
     uint8_t battery;
     bool connected;
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
     bool usb_selected;
+    bool caps_lock;
     uint8_t profile;
     uint8_t layer;
 #endif
@@ -189,6 +180,10 @@ static struct status read_status(const zmk_event_t *event) {
         current.connected = zmk_ble_active_profile_is_connected();
     }
     current.layer = zmk_keymap_highest_layer_active();
+#if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
+    /* Caps Lock is the second bit in the host HID LED report. */
+    current.caps_lock = (zmk_hid_indicators_get_profile(endpoint) & BIT(1)) != 0;
+#endif
 #else
     current.connected = zmk_split_bt_peripheral_is_connected();
 #endif
@@ -199,18 +194,20 @@ static void redraw(struct status current) {
     memset(pixels + PALETTE_BYTES, 0, sizeof(pixels) - PALETTE_BYTES);
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
-    static const uint16_t *const profiles[] = {mac, windows, linux_icon};
+    static const uint16_t *const profiles[] = {mac, windows, tux};
     const uint16_t *icon = current.profile < ARRAY_SIZE(profiles) ? profiles[current.profile]
                                                                  : generic;
     draw_host_icon(current.usb_selected ? usb : icon, current.usb_selected || current.connected);
 
-    static const char *const layers[] = {"BASE", "LOWER", "RAISE", "FN"};
+    static const char *const layers[] = {"BASE", "LOW", "UP", "FN"};
     if (current.layer < ARRAY_SIZE(layers)) {
-        draw_text(layers[current.layer], 58);
+        draw_text(layers[current.layer], 17, 10);
+    }
+    if (current.caps_lock) {
+        draw_text("CAPS", 17, 18);
     }
 #else
     draw_split_icon(current.connected);
-    draw_corne();
 #endif
 
     unsigned int level = MIN(current.battery, 100);
@@ -220,9 +217,6 @@ static void redraw(struct status current) {
     rect(23, 104, 1, 6);
     rect(24, 105, 2, 4);
     rect(8, 105, (level * 14 + 50) / 100, 4);
-    char percent[5];
-    snprintf(percent, sizeof(percent), "%u%%", level);
-    draw_text(percent, 116);
 
     lv_img_cache_invalidate_src(&bitmap);
     lv_obj_invalidate(image);
@@ -234,6 +228,9 @@ ZMK_SUBSCRIPTION(corne_display, zmk_battery_state_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_ble_active_profile_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_endpoint_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_layer_state_changed);
+#if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
+ZMK_SUBSCRIPTION(corne_display, zmk_hid_indicators_changed);
+#endif
 #else
 ZMK_SUBSCRIPTION(corne_display, zmk_split_peripheral_status_changed);
 #endif
