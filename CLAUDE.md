@@ -59,12 +59,21 @@ Debugging:
 
 ## Host switching and the monitor (host/)
 
-There is one monitor (Dell, DDC/CI on) for three hosts: Mac on DisplayPort (VCP 0x60 = 15), Windows on HDMI 1 (17), Linux on HDMI 2 (18). BT profiles are 0 = Mac, 1 = Windows, 2 = Linux.
+Target setup: two Dell monitors and three hosts. BT profiles are 0 = Mac, 1 = Windows, 2 = Linux. Each host sets **each monitor** to the input it is plugged into (VCP 0x60: DP 15, HDMI/HDMI1 17, HDMI2 18):
+
+| Host | Dell P2719H (DP, HDMI) | Dell S2421HGF (DP, HDMI1, HDMI2) |
+|---|---|---|
+| Mac | HDMI = 17 | DP = 15 |
+| Windows (has only one HDMI output) | DP = 15 | HDMI1 = 17 |
+| Linux | none | HDMI2 = 18 |
+
+These are the repo defaults (`host/macos/install.sh`, `host/windows/install.ps1`). **Transition state (2026-12-05):** only the P2719H is connected, and its cables are still reversed (Mac on DP, Windows on HDMI). The installed rules are therefore Mac `P2719H=15 S2421HGF=15` and Windows `P2719H=17,S2421HGF=17`. After re-cabling, reinstall with the defaults: `host/macos/install.sh` and `install.ps1` with no arguments. Then verify the S2421HGF input values with `m1ddc display list` / `m1ddc display N get input` and the Windows `-Probe`.
 
 - The keyboard cannot speak DDC/CI, because it has no wire to the monitor. Each host switches the monitor itself.
 - ZMK keeps **all bonded hosts connected** and `BT_SEL` only changes which one gets reports. Hosts never see a connect event on a profile switch, which was verified on macOS, so host-side "on connect" detection does not work.
 - The approach: the `host_*` macros do `&bt BT_SEL n`, wait 300 ms, then `&kp F18`. Each host listens for F18 and sets the monitor to **its own** input. The Dell accepts DDC commands from a host that is not currently displayed, which was verified with `m1ddc` on the P2719H.
-- macOS: `host/macos/corne-display-follow.swift`, installed by `host/macos/install.sh [input]`. It builds the program with `swiftc` into `~/.local/bin`, and the LaunchAgent `local.corne-display-follow` logs to `~/Library/Logs/corne-display-follow.log`. It uses a Carbon global hotkey, which needs no Input Monitoring permission, and calls `m1ddc` (`brew install m1ddc`). Dell reports the input as `0xNNVV`; the low byte is the active input.
-- Windows: `host/windows/corne-display-follow.ps1` (native `RegisterHotKey` + DDC via `dxva2.dll`, no extra apps), installed as a logon Scheduled Task by `host/windows/install.ps1`. It was installed and **tested end to end on 2026-12-05** on the user's Windows 11 PC (`ssh desogab@192.168.68.100`; the default SSH shell is PowerShell 7). The installed copy is in `%LOCALAPPDATA%\corne-display-follow\`, where the log also lives.
+- Rules are `MODEL=INPUT`, matched case-insensitively against the monitor's EDID name: `m1ddc display list` on the Mac, `WmiMonitorID` on Windows. A monitor with no rule is left alone, and the monitors are switched in parallel.
+- macOS: `host/macos/corne-display-follow.swift`, installed by `host/macos/install.sh [RULE...]`. It builds the program with `swiftc` into `~/.local/bin`, and the LaunchAgent `local.corne-display-follow` logs to `~/Library/Logs/corne-display-follow.log`. It uses a Carbon global hotkey, which needs no Input Monitoring permission, and calls `m1ddc` (`brew install m1ddc`). Dell reports the input as `0xNNVV`; the low byte is the active input.
+- Windows: `host/windows/corne-display-follow.ps1` (native `RegisterHotKey` + DDC via `dxva2.dll`, no extra apps), installed as a logon Scheduled Task by `host/windows/install.ps1 [-Map "MODEL=INPUT,..."]`. The installer also ends the previous instance, since a stale one keeps the F18 hotkey (error 1409). It was installed and **tested end to end on 2026-12-05** on the user's Windows 11 PC (`ssh desogab@192.168.68.100`; the default SSH shell is PowerShell 7). The installed copy is in `%LOCALAPPDATA%\corne-display-follow\`, where the log also lives.
   - Commands run over SSH run in session 0 and **cannot see the monitor or the hotkey**. To test DDC or a simulated keypress, run a one-off Scheduled Task with an `Interactive` principal, which runs in the user's console session, and read its output from a file. Write the test scripts locally and `scp` them over; inline quoting through bash, SSH and PowerShell breaks easily.
 - Linux: not written yet. Plan: a hotkey bound in the desktop environment that runs `ddcutil setvcp 60 18`.

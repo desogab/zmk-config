@@ -5,7 +5,7 @@ This folder is the Windows side of the one-key host switch. Read the "Host switc
 ## Context (handoff from the Mac session, 2026-12-05)
 
 - Keyboard: the Corne runs ZMK v0.3. Raise + **X** = `&host_win`, which selects **BT profile 1** and 300 ms later sends **F18** to the Windows PC.
-- Monitor for now: **Dell P2719H**. The Mac is on **DisplayPort (15)** and Windows on **HDMI (17)**. Later it becomes a Dell S2421HGF with DP, HDMI1 and HDMI2, and Linux goes on HDMI2 (18).
+- Monitors: see the table in `CLAUDE.md`. Windows ends up on **P2719H DP (15)** and **S2421HGF HDMI1 (17)**, using its only HDMI output. Until re-cabling it is on the P2719H's HDMI, so it is installed with `-Map "P2719H=17,S2421HGF=17"`.
 - Already done and tested on the Mac: raise + Z selects the Mac profile and sends F18. The Mac LaunchAgent then sets the input to 15 with `m1ddc`. The monitor accepts DDC commands from a host that is **not** currently displayed, so the newly selected host pulls the display to itself.
 - Status: installed and tested end to end on 2026-12-05 over SSH from the Mac. Raise + X pulls the P2719H to HDMI (17), and raise + Z pulls it back to the Mac. The first DDC attempt after a switch often fails while the link retrains, and the retry handles it.
 
@@ -18,10 +18,10 @@ This folder is the Windows side of the one-key host switch. Read the "Host switc
    powershell -ExecutionPolicy Bypass -File .\corne-display-follow.ps1 -Probe
    ```
    The expected output is a line like `input 0x0F11 (active 0x11 = 17)` while Windows is on screen. "no DDC reply" means DDC/CI is off in the monitor menu, or the cable or adapter blocks it.
-3. **Test a one-off switch:** `-InputValue 15 -SetOnce` should send the monitor to the Mac. Then press raise + X on the Corne, or the monitor's input button, to come back.
-4. **Install the listener** (no admin needed). It starts at every logon:
+3. **Test a one-off switch:** `-Map "P2719H=15" -SetOnce` should send the monitor to the Mac. Then press raise + X on the Corne, or the monitor's input button, to come back.
+4. **Install the listener** (no admin needed). It starts at every logon. With no `-Map`, it uses the final defaults:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1 -InputValue 17
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 [-Map "P2719H=15,S2421HGF=17"]
    ```
    Log: `%LOCALAPPDATA%\corne-display-follow\corne-display-follow.log`.
 5. **End-to-end test:** with the Mac on screen, press raise + X. The monitor should switch to HDMI, and the log should show `F18 received: switched monitor to input 17`. Then press raise + Z, and the Mac should pull the monitor back.

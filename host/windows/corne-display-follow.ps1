@@ -1,20 +1,25 @@
 <#
 corne-display-follow (Windows): when this PC receives the "pull display" hotkey
 (F18, sent by the Corne's host_* macro right after selecting this PC's BT
-profile), switch the monitor to this PC's input over DDC/CI.
+profile), switch each monitor to the input this PC is plugged into, over DDC/CI.
 
-Native only: RegisterHotKey (user32) + DDC/CI via dxva2.dll. No extra apps.
+Native only: RegisterHotKey (user32), DDC/CI via dxva2.dll, monitor model from
+the EDID via WMI (WmiMonitorID). No extra apps.
 
 Usage:
-  .\corne-display-follow.ps1 -InputValue 17            # listen for F18 (HDMI1 = 17)
-  .\corne-display-follow.ps1 -Probe                    # list monitors and current input
-  .\corne-display-follow.ps1 -InputValue 15 -SetOnce   # switch once and exit (test)
+  .\corne-display-follow.ps1 -Map "P2719H=15,S2421HGF=17"   # listen for F18
+  .\corne-display-follow.ps1 -Probe                          # list monitors, models, inputs
+  .\corne-display-follow.ps1 -Map "P2719H=15" -SetOnce       # switch once and exit (test)
+
+-Map: comma-separated MODEL=INPUT rules. MODEL is matched case-insensitively
+against the EDID name (e.g. "DELL P2719H"). A rule "*=17" matches every monitor.
+Monitors that match no rule are left alone.
 
 VCP 0x60 input values (MCCS): DP = 15 (0x0F), HDMI1 = 17 (0x11), HDMI2 = 18 (0x12).
 Dell reports the current input as 0xNNVV; the low byte is the active input.
 #>
 param(
-    [int]$InputValue = 17,
+    [string]$Map = "P2719H=15,S2421HGF=17",
     [switch]$Probe,
     [switch]$SetOnce,
     [string]$LogPath = "$env:LOCALAPPDATA\corne-display-follow\corne-display-follow.log"
@@ -22,10 +27,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Management -TypeDefinition @'
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 
@@ -39,6 +45,28 @@ public static class CorneFollow
         public string szPhysicalMonitorDescription;
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct MONITORINFOEX
+    {
+        public int cbSize;
+        public int rcLeft, rcTop, rcRight, rcBottom;
+        public int wkLeft, wkTop, wkRight, wkBottom;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct DISPLAY_DEVICE
+    {
+        public int cb;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string DeviceName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceString;
+        public uint StateFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceID;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string DeviceKey;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public struct MSG
     {
@@ -49,6 +77,8 @@ public static class CorneFollow
     delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdc, IntPtr lprcMonitor, IntPtr data);
 
     [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc cb, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFOEX info);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool EnumDisplayDevices(string device, uint index, ref DISPLAY_DEVICE dd, uint flags);
     [DllImport("user32.dll", SetLastError = true)] static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
     [DllImport("dxva2.dll")] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMonitor, out uint count);
@@ -61,8 +91,17 @@ public static class CorneFollow
     const uint VK_F18 = 0x81;
     const uint MOD_NOREPEAT = 0x4000;
     const uint WM_HOTKEY = 0x0312;
+    const uint EDD_GET_DEVICE_INTERFACE_NAME = 1;
 
     public static string LogFile;
+    static List<string> ruleModels = new List<string>();
+    static List<uint> ruleInputs = new List<uint>();
+
+    public class Monitor
+    {
+        public PHYSICAL_MONITOR[] Handles;
+        public string Model;   // EDID name, e.g. "DELL P2719H", or the PnP id if WMI has no name
+    }
 
     public static void Log(string message)
     {
@@ -74,81 +113,128 @@ public static class CorneFollow
         }
     }
 
-    static List<PHYSICAL_MONITOR[]> OpenMonitors()
+    public static void AddRule(string model, uint input)
     {
-        var result = new List<PHYSICAL_MONITOR[]>();
+        ruleModels.Add(model);
+        ruleInputs.Add(input);
+    }
+
+    // PnP id (e.g. "DELA0F8") -> EDID friendly name, from root\wmi WmiMonitorID.
+    static Dictionary<string, string> EdidNames()
+    {
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using (var searcher = new ManagementObjectSearcher(@"root\wmi", "SELECT InstanceName, UserFriendlyName FROM WmiMonitorID"))
+            {
+                foreach (ManagementObject mo in searcher.Get())
+                {
+                    string instance = (string)mo["InstanceName"];   // DISPLAY\DELA0F8\5&..._0
+                    ushort[] raw = mo["UserFriendlyName"] as ushort[];
+                    if (instance == null || raw == null) continue;
+                    var chars = new List<char>();
+                    foreach (ushort c in raw) { if (c == 0) break; chars.Add((char)c); }
+                    string[] parts = instance.Split('\\');
+                    if (parts.Length > 1) names[parts[1]] = new string(chars.ToArray()).Trim();
+                }
+            }
+        }
+        catch (Exception e) { Log("WMI monitor names unavailable: " + e.Message); }
+        return names;
+    }
+
+    static string PnpId(IntPtr hMonitor)
+    {
+        var info = new MONITORINFOEX();
+        info.cbSize = Marshal.SizeOf(typeof(MONITORINFOEX));
+        if (!GetMonitorInfo(hMonitor, ref info)) return null;
+        var dd = new DISPLAY_DEVICE();
+        dd.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+        if (!EnumDisplayDevices(info.szDevice, 0, ref dd, EDD_GET_DEVICE_INTERFACE_NAME)) return null;
+        // \\?\DISPLAY#DELA0F8#5&...#{e6f07b5f-...}
+        string[] parts = (dd.DeviceID ?? "").Split('#');
+        return parts.Length > 1 ? parts[1] : null;
+    }
+
+    static List<Monitor> OpenMonitors()
+    {
+        var names = EdidNames();
+        var result = new List<Monitor>();
         EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, delegate (IntPtr h, IntPtr dc, IntPtr r, IntPtr d)
         {
             uint n;
             if (GetNumberOfPhysicalMonitorsFromHMONITOR(h, out n) && n > 0)
             {
                 var arr = new PHYSICAL_MONITOR[n];
-                if (GetPhysicalMonitorsFromHMONITOR(h, n, arr)) result.Add(arr);
+                if (GetPhysicalMonitorsFromHMONITOR(h, n, arr))
+                {
+                    string pnp = PnpId(h);
+                    string model = pnp == null ? "unknown" : (names.ContainsKey(pnp) ? names[pnp] : pnp);
+                    result.Add(new Monitor { Handles = arr, Model = model });
+                }
             }
             return true;
         }, IntPtr.Zero);
         return result;
     }
 
-    static void CloseMonitors(List<PHYSICAL_MONITOR[]> all)
+    static void CloseMonitors(List<Monitor> all)
     {
-        foreach (var arr in all) DestroyPhysicalMonitors((uint)arr.Length, arr);
+        foreach (var m in all) DestroyPhysicalMonitors((uint)m.Handles.Length, m.Handles);
     }
 
-    // Low byte of the current input for every DDC-capable monitor (-1 if no reply).
+    static int TargetFor(string model)
+    {
+        for (int i = 0; i < ruleModels.Count; i++)
+        {
+            string match = ruleModels[i];
+            if (match == "*" || model.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) return (int)ruleInputs[i];
+        }
+        return -1;
+    }
+
+    static int ReadInput(Monitor m)
+    {
+        foreach (var p in m.Handles)
+        {
+            uint cur, max;
+            if (GetVCPFeatureAndVCPFeatureReply(p.hPhysicalMonitor, VCP_INPUT, IntPtr.Zero, out cur, out max)) return (int)(cur & 0xFF);
+        }
+        return -1;
+    }
+
     public static void Probe()
     {
         var all = OpenMonitors();
         try
         {
-            foreach (var arr in all)
-                foreach (var m in arr)
-                {
-                    uint cur, max;
-                    bool ok = GetVCPFeatureAndVCPFeatureReply(m.hPhysicalMonitor, VCP_INPUT, IntPtr.Zero, out cur, out max);
-                    Log(string.Format("monitor '{0}': input {1}", m.szPhysicalMonitorDescription,
-                        ok ? string.Format("0x{0:X4} (active 0x{1:X2} = {1})", cur, cur & 0xFF) : "no DDC reply"));
-                }
+            foreach (var m in all)
+            {
+                int input = ReadInput(m);
+                int target = TargetFor(m.Model);
+                Log(string.Format("monitor '{0}': input {1}; rule {2}", m.Model,
+                    input < 0 ? "no DDC reply" : string.Format("0x{0:X2} = {0}", input),
+                    target < 0 ? "none" : target.ToString()));
+            }
             if (all.Count == 0) Log("no physical monitors found");
         }
         finally { CloseMonitors(all); }
     }
 
-    static bool AllOnInput(List<PHYSICAL_MONITOR[]> all, uint input, out bool anyReplied)
-    {
-        anyReplied = false;
-        bool allOk = true;
-        foreach (var arr in all)
-            foreach (var m in arr)
-            {
-                uint cur, max;
-                if (GetVCPFeatureAndVCPFeatureReply(m.hPhysicalMonitor, VCP_INPUT, IntPtr.Zero, out cur, out max))
-                {
-                    anyReplied = true;
-                    if ((cur & 0xFF) != input) allOk = false;
-                }
-            }
-        return anyReplied && allOk;
-    }
-
-    // Switch every DDC-capable monitor to `input`, confirming and retrying because
+    // Switch one monitor (by model) to `input`, confirming and retrying because
     // DDC can briefly fail while the video link retrains after a switch.
-    public static void SwitchTo(uint input, string reason)
+    static void Pull(string model, uint input, string reason)
     {
+        string label = reason + " [" + model + "]";
         for (int attempt = 1; attempt <= 5; attempt++)
         {
             var all = OpenMonitors();
             try
             {
-                bool replied;
-                if (attempt == 1 && AllOnInput(all, input, out replied))
-                {
-                    Log(reason + ": monitor already on input " + input);
-                    return;
-                }
-                foreach (var arr in all)
-                    foreach (var m in arr)
-                        SetVCPFeature(m.hPhysicalMonitor, VCP_INPUT, input);
+                Monitor m = all.Find(x => x.Model == model);
+                if (m == null) { Log(label + ": monitor gone"); return; }
+                if (attempt == 1 && ReadInput(m) == (int)input) { Log(label + ": already on input " + input); return; }
+                foreach (var p in m.Handles) SetVCPFeature(p.hPhysicalMonitor, VCP_INPUT, input);
             }
             finally { CloseMonitors(all); }
 
@@ -157,31 +243,51 @@ public static class CorneFollow
             var check = OpenMonitors();
             try
             {
-                bool replied;
-                if (AllOnInput(check, input, out replied))
-                {
-                    Log(string.Format("{0}: switched monitor to input {1} (attempt {2})", reason, input, attempt));
-                    return;
-                }
-                Log(string.Format("{0}: attempt {1} not confirmed{2}", reason, attempt, replied ? "" : " (no DDC reply)"));
+                Monitor m = check.Find(x => x.Model == model);
+                int now = m == null ? -1 : ReadInput(m);
+                if (now == (int)input) { Log(string.Format("{0}: switched to input {1} (attempt {2})", label, input, attempt)); return; }
+                Log(string.Format("{0}: attempt {1} not confirmed{2}", label, attempt, now < 0 ? " (no DDC reply)" : ""));
             }
             finally { CloseMonitors(check); }
         }
-        Log(reason + ": giving up after 5 attempts");
+        Log(label + ": giving up after 5 attempts");
     }
 
-    public static void Listen(uint input)
+    public static void PullAll(string reason)
+    {
+        var models = new List<string>();
+        var all = OpenMonitors();
+        try { foreach (var m in all) models.Add(m.Model); }
+        finally { CloseMonitors(all); }
+        if (models.Count == 0) { Log(reason + ": no DDC monitors found"); return; }
+
+        var threads = new List<Thread>();
+        foreach (string model in models)
+        {
+            int target = TargetFor(model);
+            if (target < 0) { Log(reason + " [" + model + "]: no rule, left alone"); continue; }
+            string mdl = model;
+            var t = new Thread(() => Pull(mdl, (uint)target, reason));
+            t.Start();
+            threads.Add(t);
+        }
+        foreach (var t in threads) t.Join();
+    }
+
+    public static void Listen()
     {
         if (!RegisterHotKey(IntPtr.Zero, 1, MOD_NOREPEAT, VK_F18))
         {
             Log("RegisterHotKey(F18) failed: error " + Marshal.GetLastWin32Error() + " (another program owns F18?)");
             return;
         }
-        Log("listening for F18; target input " + input);
+        var rules = new List<string>();
+        for (int i = 0; i < ruleModels.Count; i++) rules.Add(ruleModels[i] + "=" + ruleInputs[i]);
+        Log("listening for F18; rules: " + string.Join(" ", rules.ToArray()));
         MSG msg;
         while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
         {
-            if (msg.message == WM_HOTKEY) SwitchTo(input, "F18 received");
+            if (msg.message == WM_HOTKEY) PullAll("F18 received");
         }
     }
 }
@@ -191,6 +297,12 @@ $logDir = Split-Path -Parent $LogPath
 if (-not (Test-Path $logDir)) { New-Item -ItemType Directory -Path $logDir | Out-Null }
 [CorneFollow]::LogFile = $LogPath
 
+foreach ($rule in ($Map -split ',')) {
+    $parts = $rule.Trim() -split '=', 2
+    if ($parts.Count -ne 2 -or $parts[1] -notmatch '^\d+$') { throw "bad rule '$rule'; use MODEL=INPUT" }
+    [CorneFollow]::AddRule($parts[0].Trim(), [uint32]$parts[1])
+}
+
 if ($Probe) { [CorneFollow]::Probe(); return }
-if ($SetOnce) { [CorneFollow]::SwitchTo([uint32]$InputValue, "manual"); return }
-[CorneFollow]::Listen([uint32]$InputValue)
+if ($SetOnce) { [CorneFollow]::PullAll("manual"); return }
+[CorneFollow]::Listen()

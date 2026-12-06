@@ -1,9 +1,11 @@
 #!/bin/sh
 # Build corne-display-follow and install it as a per-user LaunchAgent.
-# Usage: host/macos/install.sh [input-value]   (default 15 = DisplayPort)
+# Usage: host/macos/install.sh [RULE...]
+#   RULE = MODEL=INPUT (per monitor) or INPUT (all monitors); see corne-display-follow.swift.
+#   Default: this Mac's ports, P2719H=17 (HDMI) S2421HGF=15 (DP).
 set -eu
 
-INPUT="${1:-15}"
+[ $# -gt 0 ] || set -- P2719H=17 S2421HGF=15
 LABEL="local.corne-display-follow"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
@@ -26,7 +28,7 @@ cat > "$PLIST" <<EOF
     <key>ProgramArguments</key>
     <array>
         <string>$BIN</string>
-        <string>$INPUT</string>
+$(for r in "$@"; do printf '        <string>%s</string>\n' "$r"; done)
     </array>
     <key>EnvironmentVariables</key>
     <dict><key>M1DDC</key><string>$M1DDC</string></dict>
@@ -41,4 +43,4 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "installed $LABEL (input $INPUT); log: $LOG"
+echo "installed $LABEL (rules: $*); log: $LOG"
