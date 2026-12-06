@@ -201,22 +201,23 @@ static void redraw(struct status current) {
 
     static const char *const layers[] = {"BASE", "LOW", "UP", "FN"};
     if (current.layer < ARRAY_SIZE(layers)) {
-        draw_text(layers[current.layer], 17, 10);
+        draw_text(layers[current.layer], 17, 14);
     }
     if (current.caps_lock) {
-        draw_text("CAPS", 17, 18);
+        draw_text("CAPS", 17, 22);
     }
 #else
     draw_split_icon(current.connected);
 #endif
 
     unsigned int level = MIN(current.battery, 100);
-    rect(6, 103, 18, 1);
-    rect(6, 110, 18, 1);
-    rect(6, 104, 1, 6);
-    rect(23, 104, 1, 6);
-    rect(24, 105, 2, 4);
-    rect(8, 105, (level * 14 + 50) / 100, 4);
+    const int battery_top = HEIGHT - 8;
+    rect(6, battery_top, 18, 1);
+    rect(6, battery_top + 7, 18, 1);
+    rect(6, battery_top + 1, 1, 6);
+    rect(23, battery_top + 1, 1, 6);
+    rect(24, battery_top + 2, 2, 4);
+    rect(8, battery_top + 2, (level * 14 + 50) / 100, 4);
 
     lv_img_cache_invalidate_src(&bitmap);
     lv_obj_invalidate(image);
