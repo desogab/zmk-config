@@ -13,8 +13,10 @@ $script = Join-Path $installDir 'corne-display-follow.ps1'
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Copy-Item -Force (Join-Path $PSScriptRoot 'corne-display-follow.ps1') $script
 
-$action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$script`" -Map `"$Map`""
+# conhost --headless (Windows 10 1809+/11) runs the console with no window at
+# all; -WindowStyle Hidden alone still flashes a PowerShell window at logon.
+$action = New-ScheduledTaskAction -Execute 'conhost.exe' `
+    -Argument "--headless powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$script`" -Map `"$Map`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
