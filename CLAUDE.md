@@ -16,7 +16,7 @@ Key pages: user setup and flashing (`/docs/user-setup`), config layout (`/docs/c
 
 ## What this is
 
-A ZMK firmware user config for a wireless split Corne keyboard: `nice_nano_v2` controllers, `corne_left` and `corne_right` shields. There is no application code. The repo is the keymap, Kconfig options and the build matrix.
+A ZMK firmware user config for a wireless split Corne keyboard with `nice_nano_v2` controllers and the stock `corne_left` and `corne_right` shields. The repo contains the keymap, firmware configuration, custom OLED screens, and host scripts for switching monitor inputs.
 
 ## Building
 
@@ -24,7 +24,7 @@ There is no local toolchain or build script. Firmware is built only by GitHub Ac
 
 - `build.yaml` is the build matrix. Add `snippet`, `cmake-args` or `artifact-name` per entry to make variants.
 - **The repo is the single source of truth for the keymap.** The user decided not to use ZMK Studio: all changes go through `config/corne.keymap` and `config/corne.conf`, then CI, then flashing. Do not suggest Studio for edits. To bring it back, add an entry with `snippet: studio-rpc-usb-uart` and `cmake-args: -DCONFIG_ZMK_STUDIO=y` (see the v0.3 Studio docs). If a Studio build is ever flashed again, its saved changes override the keymap until 'Restore Stock Settings'.
-- `zephyr/module.yml` sets `board_root: .`, so custom shields or boards can go in `boards/shields/`. It is empty now, and the stock `corne` shield from ZMK is used.
+- `zephyr/module.yml` registers the repo as a Zephyr module. It exposes the custom devicetree binding under `dts/bindings/behaviors/` and the OLED code through `zephyr/CMakeLists.txt`.
 
 ## Testing on the keyboard (macOS host)
 
@@ -44,11 +44,12 @@ Debugging:
 ## Files
 
 - `config/corne.keymap`: devicetree keymap. It holds the `macros` node and the `keymap` node with four layers, and each layer's index matters:
-  - 0 `default_layer`: QWERTY with mod-taps on the outer left column (`&mt LCTRL TAB`, `&mt LSHFT CAPSLOCK`).
+  - 0 `default_layer`: QWERTY with mod-taps on the outer left column (`&mt LCTRL TAB`, `&shift_caps LSHFT CAPSLOCK`). The Shift tap sends a 120 ms Caps Lock pulse for macOS.
   - 1 `lower_layer` (hold `&mo 1`): numbers, arrows, tmux macros, and `&tog 3` to latch the function layer.
   - 2 `raise_layer` (hold `&mo 2`): symbols, the host-switch macros `&host_mac` / `&host_win` / `&host_linux` (on Z/X/C), BT clear, and desktop switching (`LG(LC(LEFT/RIGHT))`, which is the Windows shortcut).
   - 3 `function_layer`: F-keys. It is entered only through the `&tog 3` toggle and left with `&to 0`.
-- `config/corne.conf`: Kconfig. Sleep after 1 hour idle, +8 dBm BT TX power, OLED display on.
+- `config/corne.conf`: Kconfig. Sleep after 1 hour idle, +8 dBm BT TX power, custom OLED screens enabled.
+- `display/corne_status.c`: portrait OLED screens. The left shows the selected host, active layer, Caps Lock, held modifiers and battery. The right receives the selected host icon over the split BLE link and shows its own battery. The left icon fill shows the host connection. The right icon fill shows the split connection. Flash both halves when changing the icon relay.
 
 ## Keymap conventions
 
