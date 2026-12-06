@@ -11,10 +11,12 @@
 #include <zmk/events/battery_state_changed.h>
 
 #if IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL)
+#include <dt-bindings/zmk/modifiers.h>
 #include <zmk/ble.h>
 #include <zmk/endpoints.h>
 #include <zmk/events/ble_active_profile_changed.h>
 #include <zmk/events/endpoint_changed.h>
+#include <zmk/events/keycode_state_changed.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
@@ -125,15 +127,20 @@ static uint16_t glyph(char ch) {
     case 'A': return 025755;
     case 'B': return 065656;
     case 'C': return 034443;
+    case 'D': return 065556;
     case 'E': return 074647;
     case 'F': return 074644;
+    case 'G': return 034553;
+    case 'H': return 055755;
     case 'I': return 072227;
     case 'L': return 044447;
+    case 'M': return 057555;
     case 'N': return 057755;
     case 'O': return 025552;
     case 'P': return 065644;
     case 'R': return 065655;
     case 'S': return 074717;
+    case 'T': return 072222;
     case 'U': return 055557;
     case 'W': return 055775;
     default: return 0;
@@ -153,6 +160,67 @@ static void draw_text(const char *text, int x, int y) {
     }
 }
 
+static zmk_mod_flags_t modifier_keys(const struct zmk_keycode_state_changed *key) {
+    if (!key || !is_mod(key->usage_page, key->keycode)) {
+        return 0;
+    }
+    return BIT(key->keycode - HID_USAGE_KEY_KEYBOARD_LEFTCONTROL) | key->explicit_modifiers;
+}
+
+static zmk_mod_flags_t read_modifiers(const zmk_event_t *event) {
+    /* The display listener serializes updates. Count multiple bindings to the same modifier. */
+    static uint8_t held[8];
+    const struct zmk_keycode_state_changed *key =
+        event ? as_zmk_keycode_state_changed(event) : NULL;
+    zmk_mod_flags_t changed = modifier_keys(key);
+    zmk_mod_flags_t active = 0;
+
+    for (int i = 0; i < ARRAY_SIZE(held); i++) {
+        if (changed & BIT(i)) {
+            if (key->state) {
+                held[i]++;
+            } else if (held[i] > 0) {
+                held[i]--;
+            }
+        }
+        if (held[i] > 0) {
+            active |= BIT(i);
+        }
+    }
+    return active;
+}
+
+static void draw_modifiers(zmk_mod_flags_t mods, bool usb_selected, uint8_t profile) {
+    const char *alt = "ALT";
+    const char *gui = "GUI";
+    if (!usb_selected) {
+        switch (profile) {
+        case 0:
+            alt = "OPT";
+            gui = "CMD";
+            break;
+        case 1:
+            gui = "WIN";
+            break;
+        case 2:
+            gui = "SUP";
+            break;
+        }
+    }
+    if (mods & (MOD_LCTL | MOD_RCTL)) {
+        draw_text("CTRL", 0, 28);
+    }
+    if (mods & (MOD_LSFT | MOD_RSFT)) {
+        draw_text("SHFT", 17, 28);
+    }
+    if (mods & (MOD_LALT | MOD_RALT)) {
+        draw_text(alt, 0, 34);
+    }
+    if (mods & (MOD_LGUI | MOD_RGUI)) {
+        draw_text(gui, 17, 34);
+    }
+}
+
 #endif
 
 struct status {
@@ -163,6 +231,7 @@ struct status {
     bool caps_lock;
     uint8_t profile;
     uint8_t layer;
+    zmk_mod_flags_t mods;
 #endif
 };
 
@@ -180,6 +249,7 @@ static struct status read_status(const zmk_event_t *event) {
         current.connected = zmk_ble_active_profile_is_connected();
     }
     current.layer = zmk_keymap_highest_layer_active();
+    current.mods = read_modifiers(event);
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
     /* Caps Lock is the second bit in the host HID LED report. */
     current.caps_lock = (zmk_hid_indicators_get_profile(endpoint) & BIT(1)) != 0;
@@ -206,6 +276,7 @@ static void redraw(struct status current) {
     if (current.caps_lock) {
         draw_text("CAPS", 17, 22);
     }
+    draw_modifiers(current.mods, current.usb_selected, current.profile);
 #else
     draw_split_icon(current.connected);
 #endif
@@ -229,6 +300,14 @@ ZMK_SUBSCRIPTION(corne_display, zmk_battery_state_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_ble_active_profile_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_endpoint_changed);
 ZMK_SUBSCRIPTION(corne_display, zmk_layer_state_changed);
+static int corne_modifier_event(const zmk_event_t *event) {
+    if (modifier_keys(as_zmk_keycode_state_changed(event))) {
+        return corne_display_cb(event);
+    }
+    return ZMK_EV_EVENT_BUBBLE;
+}
+ZMK_LISTENER(corne_modifiers, corne_modifier_event);
+ZMK_SUBSCRIPTION(corne_modifiers, zmk_keycode_state_changed);
 #if IS_ENABLED(CONFIG_ZMK_HID_INDICATORS)
 ZMK_SUBSCRIPTION(corne_display, zmk_hid_indicators_changed);
 #endif
