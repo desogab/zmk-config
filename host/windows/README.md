@@ -28,6 +28,8 @@ This folder is the Windows side of the one-key host switch. Read the "Host switc
 
 ## Notes
 
+- `-Devices "25A7:2420"` (installer default) also pulls the monitors when the Akko 5075B Plus connects over BLE, since it keeps only one host connected at a time. `-Devices ""` listens for F18 only. See `CLAUDE.md`.
+
 - If `RegisterHotKey(F18) failed` appears, another program has grabbed F18.
 - The script sends the input command to every DDC-capable monitor that Windows sees. A laptop's internal panel simply does not reply.
 - Uninstall: `Unregister-ScheduledTask -TaskName corne-display-follow -Confirm:$false`.

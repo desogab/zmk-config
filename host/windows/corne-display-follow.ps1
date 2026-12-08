@@ -3,11 +3,15 @@ corne-display-follow (Windows): when this PC receives the "pull display" hotkey
 (F18, sent by the Corne's host_* macro right after selecting this PC's BT
 profile), switch each monitor to the input this PC is plugged into, over DDC/CI.
 
-Native only: RegisterHotKey (user32), DDC/CI via dxva2.dll, monitor model from
+It also follows keyboards that keep only one Bluetooth host connected at a time
+(e.g. the Akko 5075B Plus): switching such a keyboard to this PC's profile makes
+it reconnect here, and its BLE HID device appearing pulls the monitors.
+
+Native only: RegisterHotKey (user32), Win32_DeviceChangeEvent (WMI), DDC/CI via dxva2.dll, monitor model from
 the EDID via WMI (WmiMonitorID). No extra apps.
 
 Usage:
-  .\corne-display-follow.ps1 -Map "P2719H=15,S2421HGF=17"   # listen for F18
+  .\corne-display-follow.ps1 -Map "P2719H=15,S2421HGF=17"   # listen for F18 and -Devices
   .\corne-display-follow.ps1 -Probe                          # list monitors, models, inputs
   .\corne-display-follow.ps1 -Map "P2719H=15" -SetOnce       # switch once and exit (test)
 
@@ -15,11 +19,16 @@ Usage:
 against the EDID name (e.g. "DELL P2719H"). A rule "*=17" matches every monitor.
 Monitors that match no rule are left alone.
 
+-Devices: comma-separated VID:PID (hex) of Bluetooth LE keyboards that pull the
+monitors when they connect to this PC. Default: Akko 5075B Plus (25A7:2420).
+-Devices "" listens for F18 only.
+
 VCP 0x60 input values (MCCS): DP = 15 (0x0F), HDMI1 = 17 (0x11), HDMI2 = 18 (0x12).
 Dell reports the current input as 0xNNVV; the low byte is the active input.
 #>
 param(
     [string]$Map = "P2719H=15,S2421HGF=17",
+    [string]$Devices = "25A7:2420",
     [switch]$Probe,
     [switch]$SetOnce,
     [string]$LogPath = "$env:LOCALAPPDATA\corne-display-follow\corne-display-follow.log"
@@ -33,6 +42,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 public static class CorneFollow
@@ -253,7 +263,17 @@ public static class CorneFollow
         Log(label + ": giving up after 5 attempts");
     }
 
+    static int busy = 0;
+
     public static void PullAll(string reason)
+    {
+        // F18 and device connects can arrive together; one pass is enough.
+        if (Interlocked.Exchange(ref busy, 1) == 1) return;
+        try { PullAllNow(reason); }
+        finally { Interlocked.Exchange(ref busy, 0); }
+    }
+
+    static void PullAllNow(string reason)
     {
         var models = new List<string>();
         var all = OpenMonitors();
@@ -274,6 +294,67 @@ public static class CorneFollow
         foreach (var t in threads) t.Join();
     }
 
+    // BLE HID devnodes look like HID\{00001812-...}_DEV_VID&0225A7_PID&2420_REV&...&COL01\...
+    // They exist only while the keyboard is connected to this PC.
+    static List<Regex> devicePatterns = new List<Regex>();
+    static List<string> deviceIds = new List<string>();
+    static bool[] devicePresent;
+    static readonly object deviceLock = new object();
+
+    public static void AddDevice(string vid, string pid)
+    {
+        deviceIds.Add(vid.ToUpper() + ":" + pid.ToUpper());
+        devicePatterns.Add(new Regex(@"^HID\\\{00001812-[^}]*\}_DEV_VID&0[12]" + vid + "_PID&" + pid + "_", RegexOptions.IgnoreCase));
+    }
+
+    // Which watched devices have a BLE HID devnode present right now.
+    static bool[] PresentDevices()
+    {
+        var present = new bool[devicePatterns.Count];
+        using (var searcher = new ManagementObjectSearcher("SELECT DeviceID FROM Win32_PnPEntity WHERE DeviceID LIKE '%00001812%'"))
+        {
+            foreach (ManagementObject mo in searcher.Get())
+            {
+                string id = (string)mo["DeviceID"];
+                if (id == null) continue;
+                for (int i = 0; i < devicePatterns.Count; i++)
+                    if (devicePatterns[i].IsMatch(id)) present[i] = true;
+            }
+        }
+        return present;
+    }
+
+    static void CheckDevices()
+    {
+        bool[] now;
+        try { now = PresentDevices(); }
+        catch (Exception e) { Log("device query failed: " + e.Message); return; }
+        var connected = new List<string>();
+        lock (deviceLock)
+        {
+            for (int i = 0; i < now.Length; i++)
+                if (now[i] && !devicePresent[i]) connected.Add(deviceIds[i]);
+            devicePresent = now;
+        }
+        foreach (string id in connected) PullAll(id + " connected");
+    }
+
+    // Win32_DeviceChangeEvent is pushed by Windows (no polling); it says only
+    // that something changed, so compare the present set with the last one.
+    // Removals (EventType 3) must be seen too, or a disconnect is missed and the
+    // next connect looks like no change.
+    static void WatchDevices()
+    {
+        if (devicePatterns.Count == 0) return;
+        devicePresent = PresentDevices();   // already connected at startup: no pull
+        var watcher = new ManagementEventWatcher(new WqlEventQuery("SELECT * FROM Win32_DeviceChangeEvent WHERE EventType = 2 OR EventType = 3"));
+        watcher.EventArrived += delegate { CheckDevices(); };
+        watcher.Start();
+        var state = new List<string>();
+        for (int i = 0; i < deviceIds.Count; i++) state.Add(deviceIds[i] + (devicePresent[i] ? " (connected now)" : ""));
+        Log("watching " + string.Join(", ", state.ToArray()));
+    }
+
     public static void Listen()
     {
         if (!RegisterHotKey(IntPtr.Zero, 1, MOD_NOREPEAT, VK_F18))
@@ -284,6 +365,7 @@ public static class CorneFollow
         var rules = new List<string>();
         for (int i = 0; i < ruleModels.Count; i++) rules.Add(ruleModels[i] + "=" + ruleInputs[i]);
         Log("listening for F18; rules: " + string.Join(" ", rules.ToArray()));
+        WatchDevices();
         MSG msg;
         while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
         {
@@ -301,6 +383,11 @@ foreach ($rule in ($Map -split ',')) {
     $parts = $rule.Trim() -split '=', 2
     if ($parts.Count -ne 2 -or $parts[1] -notmatch '^\d+$') { throw "bad rule '$rule'; use MODEL=INPUT" }
     [CorneFollow]::AddRule($parts[0].Trim(), [uint32]$parts[1])
+}
+
+foreach ($device in ($Devices -split ',' | Where-Object { $_.Trim() })) {
+    if ($device.Trim() -notmatch '^([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})$') { throw "bad device '$device'; use VID:PID in hex" }
+    [CorneFollow]::AddDevice($Matches[1], $Matches[2])
 }
 
 if ($Probe) { [CorneFollow]::Probe(); return }

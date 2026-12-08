@@ -3,9 +3,13 @@
 # Usage: host/macos/install.sh [RULE...]
 #   RULE = MODEL=INPUT (per monitor) or INPUT (all monitors); see corne-display-follow.swift.
 #   Default: this Mac's ports, P2719H=17 (HDMI) S2421HGF=15 (DP).
+# DEVICES: space-separated VID:PID (hex) of keyboards that pull the monitors when
+#   they connect to this Mac. Default: the Akko 5075B Plus (25A7:2420).
+#   DEVICES="" installs the F18 hotkey only.
 set -eu
 
 [ $# -gt 0 ] || set -- P2719H=17 S2421HGF=15
+DEVICES="${DEVICES-25A7:2420}"
 LABEL="local.corne-display-follow"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
@@ -28,6 +32,7 @@ cat > "$PLIST" <<EOF
     <key>ProgramArguments</key>
     <array>
         <string>$BIN</string>
+$(for d in $DEVICES; do printf '        <string>--device</string>\n        <string>%s</string>\n' "$d"; done)
 $(for r in "$@"; do printf '        <string>%s</string>\n' "$r"; done)
     </array>
     <key>EnvironmentVariables</key>
@@ -43,4 +48,4 @@ EOF
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
-echo "installed $LABEL (rules: $*); log: $LOG"
+echo "installed $LABEL (rules: $*; devices: ${DEVICES:-none}); log: $LOG"

@@ -6,18 +6,26 @@
 // (ZMK keeps every bonded host connected and only changes which one receives
 // reports, so the Mac never sees a "connected" event to react to.)
 //
-// Usage: corne-display-follow <rule>...
+// It can also follow keyboards that keep only one Bluetooth host connected at a
+// time (e.g. the Akko 5075B Plus): switching such a keyboard to this Mac's
+// profile makes it reconnect here, so the reconnect itself pulls the monitors.
+//
+// Usage: corne-display-follow [--device VID:PID]... <rule>...
+//   --device = USB/Bluetooth vendor and product ID in hex, e.g. 25A7:2420.
+//              Pull the monitors whenever that HID device connects.
 //   rule = <model-substring>=<input>   e.g. P2719H=15 S2421HGF=17
 //        | <input>                     same input for every display, e.g. 15
 //   Inputs are MCCS VCP 0x60 values: DP = 15, HDMI1 = 17, HDMI2 = 18.
 //   The model is matched case-insensitively against `m1ddc display list` names.
 //   Displays that match no rule are left alone.
 //
-// Uses a Carbon global hotkey, which needs no Input Monitoring or
-// Accessibility permission.
+// Uses a Carbon global hotkey and IOKit registry notifications, which need no
+// Input Monitoring or Accessibility permission.
 
 import AppKit
 import Carbon.HIToolbox
+import IOKit
+import IOKit.hid
 
 struct Rule {
     let match: String?  // nil = every display
@@ -129,7 +137,73 @@ enum Follow {
     }
 }
 
-let ruleArgs = Array(CommandLine.arguments.dropFirst())
+struct Device {
+    let vendor: Int
+    let product: Int
+}
+
+/// Calls pullAll whenever a matching HID device is published in the IOKit
+/// registry, i.e. when the keyboard (re)connects to this Mac.
+enum DeviceWatch {
+    static var port: IONotificationPortRef?
+    static var iterators: [io_iterator_t] = []
+
+    static func productName(_ service: io_service_t) -> String {
+        let value = IORegistryEntryCreateCFProperty(service, kIOHIDProductKey as CFString, kCFAllocatorDefault, 0)
+        return (value?.takeRetainedValue() as? String) ?? "HID device"
+    }
+
+    /// Consumes the iterator's services; returns their names.
+    static func drain(_ iterator: io_iterator_t) -> [String] {
+        var names: [String] = []
+        while case let service = IOIteratorNext(iterator), service != 0 {
+            names.append(productName(service))
+            IOObjectRelease(service)
+        }
+        return names
+    }
+
+    static func start(_ devices: [Device]) {
+        let port = IONotificationPortCreate(kIOMainPortDefault)
+        IONotificationPortSetDispatchQueue(port, DispatchQueue.main)
+        self.port = port
+        for device in devices {
+            let matching = IOServiceMatching(kIOHIDDeviceKey) as NSMutableDictionary
+            matching[kIOHIDVendorIDKey] = device.vendor
+            matching[kIOHIDProductIDKey] = device.product
+            var iterator: io_iterator_t = 0
+            let status = IOServiceAddMatchingNotification(port, kIOFirstMatchNotification, matching, { _, iterator in
+                // One keyboard can publish several HID devices; pullAll ignores
+                // the extra calls while a pull is running.
+                for name in DeviceWatch.drain(iterator) {
+                    Follow.pullAll(reason: "\(name) connected")
+                }
+            }, nil, &iterator)
+            guard status == KERN_SUCCESS else {
+                Follow.log(String(format: "device watch %04X:%04X failed (%d)", device.vendor, device.product, status))
+                continue
+            }
+            // Arm the notification. Devices already connected at startup do not pull.
+            let present = drain(iterator)
+            iterators.append(iterator)
+            Follow.log(String(format: "watching %04X:%04X", device.vendor, device.product)
+                + (present.isEmpty ? "" : " (connected now: \(present.joined(separator: ", ")))"))
+        }
+    }
+}
+
+var devices: [Device] = []
+var ruleArgs: [String] = []
+var argIterator = CommandLine.arguments.dropFirst().makeIterator()
+while let arg = argIterator.next() {
+    guard arg == "--device" else { ruleArgs.append(arg); continue }
+    let ids = (argIterator.next() ?? "").split(separator: ":").compactMap { Int($0, radix: 16) }
+    guard ids.count == 2 else {
+        FileHandle.standardError.write("bad --device; use VID:PID in hex, e.g. 25A7:2420\n".data(using: .utf8)!)
+        exit(64)
+    }
+    devices.append(Device(vendor: ids[0], product: ids[1]))
+}
 for arg in ruleArgs {
     let parts = arg.split(separator: "=", maxSplits: 1).map(String.init)
     if parts.count == 2, let input = Int(parts[1]) {
@@ -142,7 +216,7 @@ for arg in ruleArgs {
     }
 }
 guard !Follow.rules.isEmpty else {
-    FileHandle.standardError.write("usage: corne-display-follow <MODEL=INPUT|INPUT>...\n".data(using: .utf8)!)
+    FileHandle.standardError.write("usage: corne-display-follow [--device VID:PID]... <MODEL=INPUT|INPUT>...\n".data(using: .utf8)!)
     exit(64)
 }
 if let path = ProcessInfo.processInfo.environment["M1DDC"] { Follow.m1ddc = path }
@@ -167,4 +241,5 @@ guard handlerStatus == noErr, registerStatus == noErr else {
 
 let ruleText = Follow.rules.map { "\($0.match ?? "*")=\($0.input)" }.joined(separator: " ")
 Follow.log("listening for F18; rules: \(ruleText)")
+DeviceWatch.start(devices)
 app.run()
